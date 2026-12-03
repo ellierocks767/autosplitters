@@ -1,5 +1,11 @@
 # autosplitters
 
+## Commands
+
+Build the wasm modules with `cargo build --release --locked --workspace`. Check formatting with `cargo fmt --all --check`.
+Run the LSW1 parity test on the host with `cargo test --locked --target x86_64-unknown-linux-gnu -p lsw1_wasm rooms_match_dolphin_asl`.
+The splitter entry points are `lsw1/src/lib.rs`, `lsw1-pc/src/lib.rs` and `sadx/src/lib.rs`. See [development](docs/development.md#commands-what-ci-runs-from-the-repo-root) for both Clippy targets.
+
 Cargo workspace of WebAssembly autosplitters for LiveSplit One in OBS on Linux.
 
 ## Domain safeguards
