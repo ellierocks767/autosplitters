@@ -75,7 +75,9 @@ These steps assume a native OBS install. A Flatpak sandbox needs a different app
 
 ## How it finds the game
 
-It attaches to a process named `dolphin-emu` (or one of the Windows names), then looks for the 32 MiB read/write mapping whose bytes at offset 0x1C hold the GameCube magic `0xC2339F3D`. Game addresses are offsets into that mapping, minus `0x80000000`.
+The WebAssembly autosplitter checks stock Dolphin and the bundled Podrace emulators (`podrace-emu` and
+`podrace-dolphin`, with `.exe` on Windows). It attaches when it finds a 32 MiB read/write mapping whose bytes at
+offset 0x1C hold the GameCube magic `0xC2339F3D`. Game addresses are offsets into that mapping, minus `0x80000000`.
 
 ## Status
 

@@ -1,5 +1,5 @@
 //! LEGO Star Wars: The Complete Saga... no, LEGO Star Wars 1 (GameCube) autosplitter
-//! for Dolphin, ported from the original ASL. Works on Linux (`dolphin-emu`) and Windows.
+//! for Dolphin and Podrace, ported from the original ASL. Works on Linux and Windows.
 
 #![no_std]
 
@@ -41,6 +41,10 @@ const PROCESS_NAMES: &[&str] = &[
     "DolphinQt2.exe",
     "DolphinWx.exe",
     "DolphinNoGUI.exe",
+    "podrace-emu",
+    "podrace-dolphin",
+    "podrace-emu.exe",
+    "podrace-dolphin.exe",
 ];
 
 #[derive(Gui)]
@@ -281,9 +285,11 @@ fn find_ram(process: &Process) -> Option<Address> {
 }
 
 fn attach() -> Option<Emu> {
-    let process = PROCESS_NAMES.iter().find_map(|n| Process::attach(n))?;
-    let ram = find_ram(&process)?;
-    Some(Emu { process, ram })
+    PROCESS_NAMES.iter().find_map(|name| {
+        let process = Process::attach(name)?;
+        let ram = find_ram(&process)?;
+        Some(Emu { process, ram })
+    })
 }
 
 fn door_is(door: &ArrayCString<16>, name: &[u8]) -> bool {
