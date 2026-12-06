@@ -1,7 +1,15 @@
+state("podrace-emu") {}
+state("podrace-dolphin") {}
 state("Dolphin") {}
+state("DolphinNoGUI") {}
 
 startup {
-    Assembly.Load(File.ReadAllBytes("Components/emu-help-v2")).CreateInstance("GCN");
+    // Offset 0x1C holds the big-endian GameCube DVD magic.
+    vars.FindMem1 = (Func<Process, IntPtr>)(process => process.MemoryPages(true)
+        .FirstOrDefault(page => page.Type == MemPageType.MEM_MAPPED
+            && (int)page.RegionSize == 0x2000000
+            && process.ReadValue<uint>(page.BaseAddress + 0x1C) == 0x3D9F33C2)
+        .BaseAddress);
 
     settings.Add("newgame", true, "Start on New Game");
     settings.Add("maul", true, "End on Darth Maul Outro (Any%)");
@@ -97,21 +105,52 @@ startup {
 init {
     vars.Taken = new HashSet<int>();
     vars.Laps = 0;
-    vars.Helper.Load = (Func<dynamic, bool>)(emu => {
-        emu.Make<byte>("status", 0x802E1CB8);
-        emu.Make<int>("gamestate", 0x804093B0);
-        // The loaded level's level-table index (gamestate is only the requested one).
-        emu.Make<int>("level", 0x804093AC);
-        // 1 only after New Game on the title menu (cleared when its intro ends); a loaded save
-        // or a level quit into the hub leaves it at 0.
-        emu.Make<int>("newgame", 0x80409118);
-        emu.Make<byte>("cutscene", 0x801BB45D);
-        emu.MakeString("door", 16, 0x801DC964);
-        return true;
-    });
+    vars.Mem1 = IntPtr.Zero;
+    vars.NextScan = 0L;
+    vars.HasSample = false;
 }
 
 update {
+    IntPtr mem1 = vars.Mem1;
+    if (mem1 == IntPtr.Zero) {
+        long now = Stopwatch.GetTimestamp();
+        if (now < vars.NextScan) return false;
+        vars.NextScan = now + Stopwatch.Frequency;
+        mem1 = ((Func<Process, IntPtr>)vars.FindMem1)(game);
+        if (mem1 == IntPtr.Zero) return false;
+        vars.Mem1 = mem1;
+    }
+
+    byte status, cutscene;
+    int gamestate, level, newgame;
+    string door;
+    if (game.ReadValue<uint>(mem1 + 0x1C) != 0x3D9F33C2
+        || !game.ReadValue(mem1 + 0x2E1CB8, out status)
+        || !game.ReadValue(mem1 + 0x4093B0, out gamestate)
+        || !game.ReadValue(mem1 + 0x4093AC, out level)
+        || !game.ReadValue(mem1 + 0x409118, out newgame)
+        || !game.ReadValue(mem1 + 0x1BB45D, out cutscene)
+        || !game.ReadString(mem1 + 0x1DC964, ReadStringType.ASCII, 16, out door)) {
+        vars.Mem1 = IntPtr.Zero;
+        vars.HasSample = false;
+        return false;
+    }
+
+    current.status = status;
+    current.gamestate = System.Net.IPAddress.NetworkToHostOrder(gamestate);
+    current.level = System.Net.IPAddress.NetworkToHostOrder(level);
+    current.newgame = System.Net.IPAddress.NetworkToHostOrder(newgame);
+    current.cutscene = cutscene;
+    current.door = door;
+
+    // The first sample after attaching or reopening a game has no previous frame.
+    if (!vars.HasSample) {
+        vars.HasSample = true;
+        vars.Taken.Clear();
+        vars.Laps = 0;
+        return false;
+    }
+
     if (vars.ChapterOf(current.level) != vars.ChapterOf(old.level)) {
         vars.Taken.Clear();
         vars.Laps = 0;
