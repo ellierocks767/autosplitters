@@ -13,8 +13,8 @@ logic changes go into both.
 Open the [GitHub releases page](https://github.com/ellierocks767/autosplitters/releases) and choose the newest
 `lsw1-v*` release. Under **Assets**, download the file for your LiveSplit version.
 
-- **Desktop LiveSplit** uses `dolphin.asl`. Add it as an auto splitter and make sure `emu-help-v2.dll` is in LiveSplit's
-  `Components` folder.
+- **Desktop LiveSplit** uses `dolphin.asl`. Add it as a Scriptable Auto Splitter. It reads memory through LiveSplit directly
+  and supports the bundled Podrace emulators on Windows.
 - **LiveSplit One and the OBS plugin** use `lsw1_wasm.wasm`. Load it in the custom autosplitter setting. You can also
   [build it from source](#build).
 

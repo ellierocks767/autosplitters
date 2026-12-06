@@ -563,8 +563,10 @@ mod tests {
             "if (vars.ChapterOf(current.level) == {PODRACE} && old.door != current.door && current.door == \"{}\")",
             names(&[PODRACE_LAP])[0]
         )));
-        assert!(asl.contains("emu.Make<int>(\"level\", 0x804093AC);"));
-        assert_eq!(LEVEL, 0x804093AC);
+        assert!(asl.contains(&format!(
+            "game.ReadValue(mem1 + 0x{:X}, out level)",
+            LEVEL - 0x8000_0000
+        )));
         assert!(asl.contains("if (vars.ChapterOf(current.level) != vars.ChapterOf(old.level)) {"));
     }
 
@@ -925,7 +927,10 @@ mod tests {
     #[test]
     fn start_matches_dolphin_asl() {
         let asl = include_str!("../dolphin.asl");
-        assert!(asl.contains(&format!("\"newgame\", 0x{NEW_GAME:X}")));
+        assert!(asl.contains(&format!(
+            "game.ReadValue(mem1 + 0x{:X}, out newgame)",
+            NEW_GAME - 0x8000_0000
+        )));
         assert!(asl.contains("settings.Add(\"ngplus\", false,"));
         assert!(asl.contains(
             "if (settings[\"ngplus\"]) return old.newgame == 0 && current.newgame != 0;"
