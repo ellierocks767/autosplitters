@@ -23,16 +23,30 @@ Open the [GitHub releases page](https://github.com/ellierocks767/autosplitters/r
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | Start on New Game | on | Start the timer when New Game is chosen on the title menu (not on loading a save or returning to the hub) |
-| End on Darth Maul Outro (Any%) | on | Final split for Any% |
-| Split on every room (Any%) | off | Split on each Any% room transition, once per level visit (backtracking doesn't split again). Doors only count in their own level; rooms reached by several doors or wrong warps (Chancellor rooms 3–7, Ruin room 3, Maul room 4) and Vader's doorless rooms split when the room loads. Podrace splits on laps 2 and 3 |
-| End on Darth Vader Outro (All Minikits) | off | Final split for All Minikits |
-| End on A New Hope Outro (100% NSR) | off | Final split for 100% NSR |
+| End on Darth Maul Outro (Any%) | on | Final split when the end scene starts in Maul's last room (entered by `door_8`) |
+| Split on every room (Any%) | off | Split on each room of the Any% route, once per level visit. Laid out for Any% only: other routes and categories, or going back a room, can split at the wrong time. Doors only count in their own level; rooms reached by several doors or wrong warps (Chancellor rooms 3–7, Ruin room 3, Maul room 4) and Vader's doorless rooms split when the room loads. Podrace splits on laps 2 and 3 |
+| End on Darth Vader Outro (All Minikits) | off | Final split when the end scene starts in Vader's fight room (entered by `door_fight`) |
+| End on A New Hope Outro (100% NSR) | off | Final split when the end scene starts in A New Hope's last room (entered by `door_from_room2`) |
 | NG+: reset on New Game instead of the title screen | off | For NG+, which quits to the title screen mid-run: don't reset there; choosing New Game resets and starts the next run at once (also after a finished run in the wasm; desktop LiveSplit needs a manual reset after a finished run) |
 | Split on Ruin wrong warps (NG+: to the Episode I and II Endings) | off | For NG+: splits when the door goes from `door_to_archive` straight to nothing, which only the Ruin wrong warps to the Episode I and II endings do. The warp that ends the run is the final split (timing ends when movement is taken away) |
 
-The timer also splits when `status` goes 0 to 1, and resets when `gamestate` is 124 (the title screen) unless NG+ is on. One exception: podrace raises
-`status` at each of the two crossings of the third lap door, so those rises are ignored while the door reads `door_A`
-or `door_B`, and on the tick where it clears from one of those to nothing.
+### How it splits
+
+Every rule comes from the game's code (the [lsw1 decomp](https://github.com/ellierocks767/lsw1-decomp)), and works
+the same in stock Dolphin and Podrace, with or without Nocuts Noships.
+
+- **Chapters** split when their last level ends: the moment the game asks for the chapter's status screen, or the
+  outro level that leads to it. That is once per chapter visit, in Story and Free Play.
+- **Nocuts Noships** (3.5 and later) skips Story's status screens and vehicle chapters without loading them. The
+  splitter spots its hook and splits for each chapter it completes, including the podrace after Escape, Gunship
+  Cavalry after Jedi Battle and Battle over Coruscant from the Diner's Episode III door.
+- **Final splits** (the three End options) come when a cutscene with its own music starts in the final boss room,
+  read from the game's cutscene system. Nocuts Noships still starts that scene, for a frame. If that split is missed,
+  the chapter's split ends the run when its level ends.
+- **Resets** come when the title screen is requested, unless NG+ is on.
+
+Until 2026 the splitter watched a sound-set byte that only rose when a status screen loaded, and a music stream byte
+for the final splits. Nocuts Noships never loads those screens and cuts scene music, so neither worked with it.
 
 ## Build
 
@@ -81,5 +95,5 @@ offset 0x1C hold the GameCube magic `0xC2339F3D`. Game addresses are offsets int
 
 ## Status
 
-Attaching, auto start and the first split are confirmed working. Reset, room splits, the ending splits and the podrace
-status-split suppression are untested.
+Attaching, auto start and the first split are confirmed working. The chapter, Nocuts Noships and final split rules
+are checked against the decomp and unit tests, and need a live run to confirm. Reset and room splits are untested.

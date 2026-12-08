@@ -1,5 +1,9 @@
-//! LEGO Star Wars: The Complete Saga... no, LEGO Star Wars 1 (GameCube) autosplitter
-//! for Dolphin and Podrace, ported from the original ASL. Works on Linux and Windows.
+//! LEGO Star Wars 1 (GameCube) autosplitter for Dolphin and Podrace, kept in step with
+//! `dolphin.asl`. Works on Linux and Windows.
+//!
+//! Every address and rule here comes from the game's code (the lsw1 decomp): chapters
+//! split when their level ends, which is when the game requests the chapter's outro or
+//! status level, and the final splits come when the boss room's end scene starts.
 
 #![no_std]
 
@@ -14,13 +18,40 @@ use asr::{
 asr::async_main!(stable);
 asr::panic_handler!();
 
-const STATUS: u32 = 0x802E1CB8;
-const GAMESTATE: u32 = 0x804093B0;
-const CUTSCENE: u32 = 0x801BB45D;
+/// The door the player last came through (a 16-byte name), cleared by a level load.
 const DOOR: u32 = 0x801DC964;
-/// The level-table index of the loaded level, copied from `GAMESTATE` when its load
-/// starts (the store at 0x800A1724 in the decomp's `game/main.s`; 124 is the title).
+/// Nonzero while a cutscene plays (`lbl_8040AFAC`: set by `fn_8011D6A4` when a scene
+/// starts, cleared by `fn_8011E968` when it ends), then the scene that started last
+/// (`lbl_8040AFB0`, set with it and never cleared).
+const SCENE_PLAYING: u32 = 0x8040AFAC;
+/// A scene's header pointer is at +8; the header's +4 is the scene's own music track
+/// (-1 for none), which `PlayCutMusic` (`fn_8006CF50`) starts with the scene.
+const SCENE_HEADER: u32 = 8;
+const HEADER_MUSIC: u32 = 4;
+const SCENE: u32 = 0x8040AFB0;
+// `poll` reads both with one read.
+const _: () = assert!(SCENE == SCENE_PLAYING + 4);
+/// The level-table index of the loaded level, then the requested one (`GAMESTATE`, -1
+/// when none). The level switch copies the request into the level when its load starts
+/// (the store at 0x800A1724 in the decomp's `game/main.s`; 124 is the title). A request
+/// is held for the whole fade out before that (the fade check at 0x800A0268), which is
+/// long enough for every tick to see it.
 const LEVEL: u32 = 0x804093AC;
+const GAMESTATE: u32 = 0x804093B0;
+// `poll` reads both with one read.
+const _: () = assert!(GAMESTATE == LEVEL + 4);
+/// 0 in Story, 1 in Free Play.
+const FREE_PLAY: u32 = 0x804091F8;
+/// The level switch's read of the request (`lwz r10, lbl_804093B0` in Menu_FullReset).
+/// Nocuts Noships 3.5 and later hook it (a Gecko C2 code, which replaces the
+/// instruction with a branch to its code) to run Story's status screens without loading them.
+/// The retail instruction there is `lwz r10, -0x6690(r13)` (0x814D9970).
+const STATUS_SKIP_HOOK: u32 = 0x800A170C;
+
+/// Whether a PowerPC instruction is an unconditional branch (`b`, primary opcode 18).
+fn is_branch(instruction: u32) -> bool {
+    instruction >> 26 == 18
+}
 /// Set to 1 only by choosing New Game on the title menu, on the same frame the hub
 /// is requested, and cleared once the new-game intro ends. Loading a save or
 /// returning to the hub from a level leave it at 0.
@@ -111,12 +142,30 @@ const KASHYYYK: i32 = 100;
 const RUIN: i32 = 105;
 const VADER: i32 = 111;
 
+/// Story's outro levels that lead only to their chapter's status screen (Nocuts
+/// Noships' list): FailedNeg_Outro, Gungan_Outro2, Rescue_Outro, PodRace_Outro1/2,
+/// Retake_Outro, Kamino_Outro1/2, Jedi_Outro, Dooku_Outro and Cruiser_Outro1/2.
+const OUTROS: &[i32] = &[5, 12, 21, 30, 31, 42, 59, 60, 74, 82, 95, 96];
+/// The first level of each vehicle chapter (PodRace_Arrival1, Gunship_A, Dogfight_A).
+/// Under Nocuts Noships, requesting one in Story completes the chapter without loading it.
+const VEHICLE_STARTS: &[i32] = &[PODRACE, GUNSHIP, 86];
+/// Chapters whose skipped status screen continues straight into a vehicle chapter
+/// (Escape into the podrace, Jedi Battle into Gunship), completing that one as well.
+const BEFORE_VEHICLE: &[i32] = &[ESCAPE, 72];
+
 /// The chapter (its first level index) a level belongs to.
 fn chapter_of(level: i32) -> Option<i32> {
     CHAPTERS
         .iter()
         .find(|&&(first, last)| (first..=last).contains(&level))
         .map(|&(first, _)| first)
+}
+
+/// Whether requesting this level means its chapter's level has ended: it is the chapter's
+/// status level, or an outro level that only leads there. The game requests one when a
+/// chapter's last level ends, in Story and Free Play, with or without Nocuts Noships.
+fn ends_chapter(request: i32) -> bool {
+    OUTROS.contains(&request) || CHAPTERS.iter().any(|&(_, status)| status == request)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -154,8 +203,10 @@ const fn level(chapter: i32, index: i32) -> Room {
     }
 }
 
-/// Room splits (Any%), each taken once per chapter visit. Door names repeat between
-/// levels (`door_3`, `door_8`, ...), so door rooms only count in their own chapter.
+/// Room splits, laid out for the Any% route only, each taken once per chapter visit.
+/// Other routes and categories, or going back a room, can split at the wrong time.
+/// Door names repeat between levels (`door_3`, `door_8`, ...), so door rooms only count
+/// in their own chapter.
 const ROOMS: &[Room] = &[
     enter(NEGOTIATIONS, b"door_to_hangar"),
     enter(INVASION, b"door_into_ruins1"),
@@ -208,7 +259,7 @@ const ROOMS: &[Room] = &[
     enter(MAUL, b"door_8"),
 ];
 
-// One `RoomSplits::taken` bit per room.
+// One `Splits::taken` bit per room.
 const _: () = assert!(ROOMS.len() <= 64);
 
 /// The podrace lap door: its first two crossings (laps 1 to 2 and 2 to 3) are room
@@ -216,21 +267,19 @@ const _: () = assert!(ROOMS.len() <= 64);
 const PODRACE_LAP: &[u8] = b"door_B";
 const PODRACE_LAP_SPLITS: u8 = 2;
 
-/// Podrace lap doors. Finishing the race means crossing the third lap door twice,
-/// and each crossing briefly raises `status` before the level actually ends. The
-/// door reads `door_A`/`door_B` when the lap door is hit and clears to nothing
-/// right after, so a `status` rise during either is ignored instead of firing two
-/// extra splits.
-const PODRACE_DOORS: &[&[u8]] = &[b"door_A", b"door_B"];
-
 #[derive(Clone, Copy, Default)]
 struct Watched {
-    status: u8,
     gamestate: i32,
     level: i32,
     new_game: u32,
-    cutscene: u8,
     door: ArrayCString<16>,
+    free_play: u32,
+    /// Nocuts Noships' status screen skip is installed.
+    status_skip: bool,
+    scene_playing: u32,
+    scene: u32,
+    /// The scene that started last has its own music.
+    scene_music: bool,
 }
 
 struct Emu {
@@ -252,14 +301,29 @@ impl Emu {
         self.process.read(self.ram + off).ok()
     }
 
+    /// Whether this scene's header names a music track. A stale or not yet set pointer
+    /// reads as no music.
+    fn scene_music(&self, scene: u32) -> bool {
+        let music = || {
+            let header: u32 = self.read(scene.checked_add(SCENE_HEADER)?)?;
+            self.read::<i16>(header.checked_add(HEADER_MUSIC)?)
+        };
+        music().is_some_and(|track| track != -1)
+    }
+
     fn poll(&self) -> Option<Watched> {
+        let [level, gamestate]: [i32; 2] = self.read(LEVEL)?;
+        let [scene_playing, scene]: [u32; 2] = self.read(SCENE_PLAYING)?;
         Some(Watched {
-            status: self.read(STATUS)?,
-            gamestate: self.read(GAMESTATE)?,
-            level: self.read(LEVEL)?,
+            gamestate,
+            level,
             new_game: self.read(NEW_GAME)?,
-            cutscene: self.read(CUTSCENE)?,
             door: self.read_door()?,
+            free_play: self.read(FREE_PLAY)?,
+            status_skip: is_branch(self.read(STATUS_SKIP_HOOK)?),
+            scene_playing,
+            scene,
+            scene_music: self.scene_music(scene),
         })
     }
 }
@@ -296,14 +360,10 @@ fn door_is(door: &ArrayCString<16>, name: &[u8]) -> bool {
     door.as_bytes() == name
 }
 
-fn door_in(door: &ArrayCString<16>, set: &[&[u8]]) -> bool {
-    set.iter().any(|n| door_is(door, n))
-}
-
-/// Whether a `status` rise seen between these two states belongs to a podrace lap
-/// door instead of the level end: the door is a lap door, or it just cleared.
-fn podrace_lap_door(old: &Watched, cur: &Watched) -> bool {
-    door_in(&cur.door, PODRACE_DOORS) || (door_in(&old.door, PODRACE_DOORS) && cur.door.is_empty())
+/// A cutscene started since the last tick. Nocuts Noships ends a scene on its first
+/// frame, so the playing flag may never be seen set; the scene pointer still changes.
+fn scene_started(old: &Watched, cur: &Watched) -> bool {
+    (cur.scene != old.scene && cur.scene != 0) || (old.scene_playing == 0 && cur.scene_playing != 0)
 }
 
 fn new_game_chosen(old: &Watched, cur: &Watched) -> bool {
@@ -334,13 +394,20 @@ enum Action {
 
 fn action(
     s: &Settings,
-    rooms: &mut RoomSplits,
+    splits: &mut Splits,
     phase: TimerState,
     old: &Watched,
     cur: &Watched,
 ) -> Option<Action> {
     if chapter_of(old.level) != chapter_of(cur.level) {
-        *rooms = RoomSplits::default();
+        splits.taken = 0;
+        splits.laps = 0;
+        if splits.ended != chapter_of(cur.level) {
+            splits.ended = None;
+        }
+    }
+    if !matches!(phase, TimerState::Running | TimerState::Paused) {
+        splits.pending = 0;
     }
     let reset = || {
         if should_start(s, old, cur) {
@@ -352,20 +419,26 @@ fn action(
     match phase {
         TimerState::NotRunning => should_start(s, old, cur).then_some(Action::Start),
         TimerState::Running | TimerState::Paused if should_reset(s, old, cur) => Some(reset()),
-        TimerState::Running => should_split(s, rooms, old, cur).then_some(Action::Split),
+        TimerState::Running => should_split(s, splits, old, cur).then_some(Action::Split),
         // A finished NG+ run also restarts on the next New Game.
         TimerState::Ended if s.ngplus && should_reset(s, old, cur) => Some(reset()),
         _ => None,
     }
 }
 
-/// Room splits already taken in this chapter visit.
+/// Split state carried between ticks.
 #[derive(Default)]
-struct RoomSplits {
-    /// One bit per `ROOMS` entry.
+struct Splits {
+    /// Room splits already taken in this chapter visit, one bit per `ROOMS` entry.
     taken: u64,
-    /// Podrace lap door crossings.
+    /// Podrace lap door crossings in this chapter visit.
     laps: u8,
+    /// The chapter whose end has split in this visit: its outro and status level are
+    /// both requested, and only the first counts.
+    ended: Option<i32>,
+    /// Chapter splits still owed, one per tick, when Nocuts Noships completes two
+    /// chapters at once.
+    pending: u8,
 }
 
 fn room_reached(room: &Room, old: &Watched, cur: &Watched) -> bool {
@@ -381,39 +454,81 @@ fn room_reached(room: &Room, old: &Watched, cur: &Watched) -> bool {
     }
 }
 
-fn room_split(rooms: &mut RoomSplits, old: &Watched, cur: &Watched) -> bool {
+fn room_split(splits: &mut Splits, old: &Watched, cur: &Watched) -> bool {
     if chapter_of(cur.level) == Some(PODRACE)
         && old.door != cur.door
         && door_is(&cur.door, PODRACE_LAP)
     {
-        rooms.laps += 1;
-        if rooms.laps <= PODRACE_LAP_SPLITS {
+        splits.laps += 1;
+        if splits.laps <= PODRACE_LAP_SPLITS {
             return true;
         }
     }
     for (i, room) in ROOMS.iter().enumerate() {
-        if rooms.taken & (1 << i) == 0 && room_reached(room, old, cur) {
-            rooms.taken |= 1 << i;
+        if splits.taken & (1 << i) == 0 && room_reached(room, old, cur) {
+            splits.taken |= 1 << i;
             return true;
         }
     }
     false
 }
 
-fn should_split(s: &Settings, rooms: &mut RoomSplits, old: &Watched, cur: &Watched) -> bool {
-    if old.status == 0 && cur.status == 1 && !podrace_lap_door(old, cur) {
+/// Chapters that end with this tick's new level request.
+fn chapters_ended(splits: &mut Splits, old: &Watched, cur: &Watched) -> u8 {
+    let request = cur.gamestate;
+    if request == old.gamestate {
+        return 0;
+    }
+    // Nocuts Noships' Story hook (see `STATUS_SKIP_HOOK`) completes a vehicle chapter as
+    // soon as its first level is requested, and the vehicle chapter after Escape or Jedi
+    // Battle along with them, without that request ever being seen.
+    let skipping = cur.status_skip && cur.free_play == 0;
+    if skipping && VEHICLE_STARTS.contains(&request) {
+        return 1;
+    }
+    let Some(chapter) = chapter_of(request).filter(|_| ends_chapter(request)) else {
+        return 0;
+    };
+    if splits.ended == Some(chapter) {
+        return 0;
+    }
+    splits.ended = Some(chapter);
+    if skipping && BEFORE_VEHICLE.contains(&chapter) {
+        2
+    } else {
+        1
+    }
+}
+
+/// The final boss rooms (the door they are entered by) whose end scene ends the run.
+const MAUL_END: (i32, &[u8]) = (MAUL, b"door_8");
+const VADER_END: (i32, &[u8]) = (VADER, b"door_fight");
+const ANH_END: (i32, &[u8]) = (119, b"door_from_room2");
+
+/// The end scene in this boss room started: a scene with its own music.
+fn end_scene(end: (i32, &[u8]), old: &Watched, cur: &Watched) -> bool {
+    chapter_of(cur.level) == Some(end.0)
+        && door_is(&cur.door, end.1)
+        && scene_started(old, cur)
+        && cur.scene_music
+}
+
+fn should_split(s: &Settings, splits: &mut Splits, old: &Watched, cur: &Watched) -> bool {
+    splits.pending += chapters_ended(splits, old, cur);
+    if splits.pending > 0 {
+        splits.pending -= 1;
         return true;
     }
-    if s.room && room_split(rooms, old, cur) {
+    if s.room && room_split(splits, old, cur) {
         return true;
     }
-    if s.maul && door_is(&cur.door, b"door_8") && cur.cutscene == 1 {
+    if s.maul && end_scene(MAUL_END, old, cur) {
         return true;
     }
-    if s.vader && door_is(&cur.door, b"door_fight") && cur.cutscene == 1 {
+    if s.vader && end_scene(VADER_END, old, cur) {
         return true;
     }
-    if s.anh && door_is(&cur.door, b"door_from_room2") && cur.cutscene == 1 {
+    if s.anh && end_scene(ANH_END, old, cur) {
         return true;
     }
     if s.ruinwarp && door_is(&old.door, RUIN_WARP_DOOR) && cur.door.as_bytes().is_empty() {
@@ -428,7 +543,7 @@ async fn main() {
     loop {
         let emu = retry(attach).await;
         let mut old: Option<Watched> = None;
-        let mut rooms = RoomSplits::default();
+        let mut splits = Splits::default();
 
         while emu.process.is_open() {
             settings.update();
@@ -443,7 +558,7 @@ async fn main() {
             };
 
             if let Some(old) = old {
-                match action(&settings, &mut rooms, timer::state(), &old, &cur) {
+                match action(&settings, &mut splits, timer::state(), &old, &cur) {
                     Some(Action::Start) => timer::start(),
                     Some(Action::Reset) => timer::reset(),
                     Some(Action::Restart) => {
@@ -577,7 +692,7 @@ mod tests {
         assert!(
             should_split(
                 &on,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 &negotiations("door_x"),
                 &negotiations("door_to_hangar")
             ),
@@ -586,7 +701,7 @@ mod tests {
         assert!(
             !should_split(
                 &on,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 &negotiations("door_to_hangar"),
                 &negotiations("door_to_hangar")
             ),
@@ -595,7 +710,7 @@ mod tests {
         assert!(
             should_split(
                 &on,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 &inside(55, "door10out"),
                 &inside(55, "door_x")
             ),
@@ -604,7 +719,7 @@ mod tests {
         assert!(
             !should_split(
                 &on,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 &inside(66, "door_x"),
                 &inside(66, "door_3")
             ),
@@ -613,7 +728,7 @@ mod tests {
         assert!(
             should_split(
                 &on,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 &inside(123, "door_x"),
                 &Watched {
                     gamestate: 2,
@@ -625,7 +740,7 @@ mod tests {
         assert!(
             !should_split(
                 &settings(false, false),
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 &negotiations("door_x"),
                 &negotiations("door_to_hangar")
             ),
@@ -636,7 +751,7 @@ mod tests {
     #[test]
     fn level_rooms_split_when_the_level_loads() {
         let on = settings(true, false);
-        let mut rooms = RoomSplits::default();
+        let mut rooms = Splits::default();
         let mut step = |old: &Watched, cur: &Watched| {
             action(&on, &mut rooms, TimerState::Running, old, cur) == Some(Action::Split)
         };
@@ -660,7 +775,7 @@ mod tests {
     #[test]
     fn rooms_split_once_per_chapter_visit() {
         let on = settings(true, false);
-        let mut rooms = RoomSplits::default();
+        let mut rooms = Splits::default();
         let mut step = |old: &Watched, cur: &Watched| {
             action(&on, &mut rooms, TimerState::Running, old, cur) == Some(Action::Split)
         };
@@ -684,21 +799,21 @@ mod tests {
     #[test]
     fn podrace_splits_the_first_two_laps_each_visit_then_the_finish() {
         let on = settings(true, false);
-        let mut rooms = RoomSplits::default();
+        let mut rooms = Splits::default();
         let mut step =
             |old: &Watched, cur: &Watched| action(&on, &mut rooms, TimerState::Running, old, cur);
         let track = inside(27, "");
-        let lap = Watched {
-            status: 1,
-            ..inside(27, "door_B")
-        };
+        let lap = inside(27, "door_B");
         for expected in [Some(Action::Split), Some(Action::Split), None] {
             assert_eq!(step(&track, &lap), expected, "crossing the lap door");
             assert_eq!(step(&lap, &track), None, "returning to the track");
         }
-        let finished = Watched { status: 1, ..track };
+        let finished = Watched {
+            gamestate: 30,
+            ..track
+        };
         assert_eq!(step(&track, &finished), Some(Action::Split), "finish");
-        assert_eq!(step(&finished, &finished), None, "held completion status");
+        assert_eq!(step(&finished, &finished), None, "held request");
 
         let hub = inside(123, "");
         assert_eq!(step(&finished, &hub), None);
@@ -708,76 +823,11 @@ mod tests {
         assert!(
             !should_split(
                 &on,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 &inside(66, ""),
                 &inside(66, "door_B")
             ),
             "outside the podrace"
-        );
-    }
-
-    /// The podrace doors where `status` rises are a hand port of `dolphin.asl` too.
-    #[test]
-    fn podrace_doors_match_dolphin_asl() {
-        let line = include_str!("../dolphin.asl")
-            .lines()
-            .find(|l| l.contains("old.status == 0") && l.contains("current.status == 1"))
-            .expect("the status split line in dolphin.asl");
-        let mut expected: Vec<String> = line
-            .split('"')
-            .skip(1)
-            .step_by(2)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect();
-        expected.sort();
-        expected.dedup();
-        assert_eq!(names(PODRACE_DOORS), expected);
-    }
-
-    #[test]
-    fn podrace_lap_doors_do_not_fire_the_status_split() {
-        let off = settings(false, false);
-        let idle = |door: &str| Watched {
-            status: 0,
-            ..at(door)
-        };
-        let finished = |door: &str| Watched {
-            status: 1,
-            ..at(door)
-        };
-        for podrace in ["door_A", "door_B"] {
-            assert!(
-                !should_split(
-                    &off,
-                    &mut RoomSplits::default(),
-                    &idle(podrace),
-                    &finished(podrace)
-                ),
-                "{podrace}: crossing the third lap door is not the level end"
-            );
-            assert!(
-                !should_split(
-                    &off,
-                    &mut RoomSplits::default(),
-                    &idle(podrace),
-                    &finished("")
-                ),
-                "{podrace}: clearing the door right after the lap door is not the level end either"
-            );
-        }
-        assert!(
-            should_split(&off, &mut RoomSplits::default(), &idle(""), &finished("")),
-            "the real level end still splits once the door is clear"
-        );
-        assert!(
-            should_split(
-                &off,
-                &mut RoomSplits::default(),
-                &at("door_x"),
-                &finished("door_y")
-            ),
-            "a status rise elsewhere still splits"
         );
     }
 
@@ -824,7 +874,7 @@ mod tests {
         assert_eq!(
             action(
                 &any,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 TimerState::Running,
                 &state(0, -1),
                 &title
@@ -835,7 +885,7 @@ mod tests {
         assert_eq!(
             action(
                 &ng,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 TimerState::Running,
                 &state(0, -1),
                 &title
@@ -845,7 +895,7 @@ mod tests {
         );
         for phase in [TimerState::Running, TimerState::Paused, TimerState::Ended] {
             assert_eq!(
-                action(&ng, &mut RoomSplits::default(), phase, &title, &new_game),
+                action(&ng, &mut Splits::default(), phase, &title, &new_game),
                 Some(Action::Restart),
                 "NG+ New Game restarts from {phase:?}"
             );
@@ -853,7 +903,7 @@ mod tests {
         assert_eq!(
             action(
                 &any,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 TimerState::Ended,
                 &title,
                 &new_game
@@ -864,7 +914,7 @@ mod tests {
         assert_eq!(
             action(
                 &ng,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 TimerState::NotRunning,
                 &title,
                 &new_game
@@ -875,7 +925,7 @@ mod tests {
         assert_eq!(
             action(
                 &ng,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 TimerState::Running,
                 &title,
                 &new_game
@@ -890,35 +940,25 @@ mod tests {
         let mut s = settings(false, false);
         s.ruinwarp = true;
         assert!(
-            should_split(
-                &s,
-                &mut RoomSplits::default(),
-                &at("door_to_archive"),
-                &at("")
-            ),
+            should_split(&s, &mut Splits::default(), &at("door_to_archive"), &at("")),
             "door_to_archive clearing straight to nothing"
         );
         assert!(
             !should_split(
                 &s,
-                &mut RoomSplits::default(),
+                &mut Splits::default(),
                 &at("door_to_archive"),
                 &at("door_x")
             ),
             "door_to_archive changing to another door"
         );
         assert!(
-            !should_split(&s, &mut RoomSplits::default(), &at(""), &at("")),
+            !should_split(&s, &mut Splits::default(), &at(""), &at("")),
             "only once"
         );
         s.ruinwarp = false;
         assert!(
-            !should_split(
-                &s,
-                &mut RoomSplits::default(),
-                &at("door_to_archive"),
-                &at("")
-            ),
+            !should_split(&s, &mut Splits::default(), &at("door_to_archive"), &at("")),
             "setting off"
         );
     }
@@ -945,55 +985,308 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn status_and_outro_splits() {
-        let off = settings(false, false);
-        let (idle, finished) = (
-            Watched {
-                status: 0,
-                ..at("x")
-            },
-            Watched {
-                status: 1,
-                ..at("x")
-            },
-        );
-        assert!(
-            should_split(&off, &mut RoomSplits::default(), &idle, &finished),
-            "status 0 -> 1 always splits"
-        );
-        assert!(!should_split(
-            &off,
-            &mut RoomSplits::default(),
-            &finished,
-            &finished
-        ));
+    /// A Story or Free Play state in this level, requesting `gamestate`.
+    fn requesting(level: i32, gamestate: i32) -> Watched {
+        Watched {
+            gamestate,
+            ..inside(level, "")
+        }
+    }
 
-        let outro = Watched {
-            cutscene: 1,
-            ..at("door_8")
-        };
-        assert!(
-            should_split(
-                &settings(false, true),
-                &mut RoomSplits::default(),
-                &at("door_8"),
-                &outro
+    fn run(s: &Settings, states: &[Watched]) -> Vec<Option<Action>> {
+        let mut splits = Splits::default();
+        states
+            .windows(2)
+            .map(|w| action(s, &mut splits, TimerState::Running, &w[0], &w[1]))
+            .collect()
+    }
+
+    fn split_count(s: &Settings, states: &[Watched]) -> usize {
+        run(s, states)
+            .iter()
+            .filter(|a| **a == Some(Action::Split))
+            .count()
+    }
+
+    #[test]
+    fn a_chapter_splits_once_when_its_level_ends() {
+        let off = settings(false, false);
+        // Negotiations_C ends, FailedNeg_Outro plays, then the status screen and the Diner.
+        let vanilla = [
+            requesting(4, -1),
+            requesting(4, 5),
+            requesting(5, -1),
+            requesting(5, 6),
+            requesting(6, -1),
+            requesting(6, 123),
+            requesting(123, -1),
+        ];
+        assert_eq!(
+            run(&off, &vanilla),
+            [Some(Action::Split), None, None, None, None, None]
+        );
+        // Straight to the status screen, as most chapters do.
+        assert_eq!(
+            split_count(&off, &[requesting(103, -1), requesting(103, 104)]),
+            1
+        );
+        // Each visit splits again.
+        let twice = [
+            requesting(103, -1),
+            requesting(103, 104),
+            requesting(104, -1),
+            requesting(123, -1),
+            requesting(100, -1),
+            requesting(103, 104),
+        ];
+        assert_eq!(split_count(&off, &twice), 2);
+        // Levels within a chapter, the Diner, endings and the title do not split.
+        for request in [3, 51, 84, 116, 123, TITLE] {
+            assert_eq!(
+                split_count(&off, &[requesting(2, -1), requesting(2, request)]),
+                0,
+                "{request}"
+            );
+        }
+    }
+
+    fn nocuts(state: Watched) -> Watched {
+        Watched {
+            status_skip: true,
+            ..state
+        }
+    }
+
+    #[test]
+    fn nocuts_story_splits_the_chapters_it_completes() {
+        let off = settings(false, false);
+        // Rescue_Outro is requested; the hook completes Escape and the podrace and
+        // loads Retake_Intro1 instead.
+        let escape = [
+            nocuts(requesting(20, -1)),
+            nocuts(requesting(20, 21)),
+            nocuts(requesting(20, 33)),
+            nocuts(requesting(33, -1)),
+            nocuts(requesting(33, -1)),
+        ];
+        assert_eq!(
+            run(&off, &escape),
+            [Some(Action::Split), Some(Action::Split), None, None]
+        );
+        // Jedi_Outro: Jedi Battle and Gunship.
+        assert_eq!(
+            split_count(
+                &off,
+                &[
+                    nocuts(requesting(73, -1)),
+                    nocuts(requesting(73, 74)),
+                    nocuts(requesting(79, -1))
+                ]
             ),
-            "Maul outro with the setting on"
+            2
+        );
+        // The Diner's Episode III door requests Dogfight_A, which the hook completes.
+        assert_eq!(
+            split_count(
+                &off,
+                &[nocuts(requesting(123, -1)), nocuts(requesting(123, 86))]
+            ),
+            1
+        );
+        // A chapter without a vehicle after it splits once.
+        assert_eq!(
+            split_count(
+                &off,
+                &[nocuts(requesting(10, -1)), nocuts(requesting(10, 12))]
+            ),
+            1
+        );
+        // Without Nocuts Noships, or in Free Play, vehicle chapters are played.
+        assert_eq!(
+            split_count(&off, &[requesting(20, -1), requesting(20, 21)]),
+            1
+        );
+        assert_eq!(
+            split_count(&off, &[requesting(123, -1), requesting(123, 86)]),
+            0
+        );
+        let free_play = |state| Watched {
+            free_play: 1,
+            ..nocuts(state)
+        };
+        assert_eq!(
+            split_count(
+                &off,
+                &[free_play(requesting(20, -1)), free_play(requesting(20, 22))]
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn queued_splits_are_dropped_when_the_run_stops() {
+        let off = settings(false, false);
+        let mut splits = Splits::default();
+        let (old, cur) = (nocuts(requesting(20, -1)), nocuts(requesting(20, 21)));
+        assert_eq!(
+            action(&off, &mut splits, TimerState::Running, &old, &cur),
+            Some(Action::Split)
+        );
+        assert_eq!(splits.pending, 1);
+        assert_eq!(
+            action(&off, &mut splits, TimerState::NotRunning, &cur, &cur),
+            None
+        );
+        assert_eq!(splits.pending, 0);
+    }
+
+    #[test]
+    fn statuses_and_outros_are_the_chapter_ends() {
+        for &(first, status) in CHAPTERS {
+            assert!(ends_chapter(status));
+            assert!(!ends_chapter(first), "{first}");
+        }
+        for &outro in OUTROS {
+            assert!(chapter_of(outro).is_some(), "{outro}");
+            assert!(ends_chapter(outro));
+        }
+        for chapter in BEFORE_VEHICLE.iter().chain(VEHICLE_STARTS) {
+            assert!(CHAPTERS.iter().any(|&(first, _)| first == *chapter));
+        }
+    }
+
+    /// In Maul_F through door_8, with the last scene started.
+    fn maul_room(scene: u32, scene_playing: u32, scene_music: bool) -> Watched {
+        Watched {
+            scene,
+            scene_playing,
+            scene_music,
+            ..inside(49, "door_8")
+        }
+    }
+
+    #[test]
+    fn final_splits_come_when_the_boss_rooms_end_scene_starts() {
+        let maul = settings(false, true);
+        let idle = maul_room(0x8100_0000, 0, true);
+        let ends =
+            |old: &Watched, cur: &Watched| should_split(&maul, &mut Splits::default(), old, cur);
+        assert!(
+            ends(&idle, &maul_room(0x8100_1000, 1, true)),
+            "a new scene with music"
         );
         assert!(
-            !should_split(&off, &mut RoomSplits::default(), &at("door_8"), &outro),
-            "Maul outro with the setting off"
+            ends(&idle, &maul_room(0x8100_1000, 0, true)),
+            "Nocuts Noships ends it on its first frame"
         );
+        assert!(
+            ends(
+                &maul_room(0x8100_1000, 0, true),
+                &maul_room(0x8100_1000, 1, true)
+            ),
+            "the same scene playing again"
+        );
+        assert!(
+            !ends(&idle, &maul_room(0x8100_1000, 1, false)),
+            "a scene without music"
+        );
+        assert!(!ends(&idle, &idle), "no scene started");
+        assert!(
+            !ends(
+                &maul_room(0x8100_1000, 1, true),
+                &maul_room(0x8100_1000, 1, true)
+            ),
+            "a scene still playing"
+        );
+        let elsewhere = |level, name| Watched {
+            level,
+            door: door(name),
+            ..maul_room(0x8100_1000, 1, true)
+        };
+        assert!(!ends(&idle, &elsewhere(49, "door_7")), "another room");
+        assert!(!ends(&idle, &elsewhere(67, "door_8")), "Factory's door_8");
         assert!(
             !should_split(
-                &settings(false, true),
-                &mut RoomSplits::default(),
-                &at("door_8"),
-                &at("door_8")
+                &settings(false, false),
+                &mut Splits::default(),
+                &idle,
+                &maul_room(0x8100_1000, 1, true)
             ),
-            "door_8 without the cutscene"
+            "setting off"
         );
+
+        let mut vader = settings(false, false);
+        vader.vader = true;
+        let fight = |scene| Watched {
+            scene,
+            scene_playing: 1,
+            scene_music: true,
+            ..inside(114, "door_fight")
+        };
+        assert!(should_split(
+            &vader,
+            &mut Splits::default(),
+            &fight(0),
+            &fight(0x8100_0000)
+        ));
+        let mut anh = settings(false, false);
+        anh.anh = true;
+        let room2 = |scene| Watched {
+            scene,
+            scene_playing: 1,
+            scene_music: true,
+            ..inside(121, "door_from_room2")
+        };
+        assert!(should_split(
+            &anh,
+            &mut Splits::default(),
+            &room2(0),
+            &room2(0x8100_0000)
+        ));
+    }
+
+    /// The split conditions are a hand port of `dolphin.asl`; keep them in step.
+    #[test]
+    fn splits_match_dolphin_asl() {
+        let asl = include_str!("../dolphin.asl");
+        for (addr, read) in [
+            (LEVEL, "level"),
+            (GAMESTATE, "gamestate"),
+            (FREE_PLAY, "freeplay"),
+            (STATUS_SKIP_HOOK, "hook"),
+            (SCENE_PLAYING, "sceneplaying"),
+            (SCENE, "scene"),
+        ] {
+            let line = format!(
+                "game.ReadValue(mem1 + 0x{:X}, out {read})",
+                addr - 0x8000_0000
+            );
+            assert!(asl.contains(&line), "{line}");
+        }
+        let list = |name: &str, values: &[i32]| {
+            let line = format!(
+                "vars.{name} = new HashSet<int> {{ {} }};",
+                values
+                    .iter()
+                    .map(|v| format!("{v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            assert!(asl.contains(&line), "{line}");
+        };
+        list("Outros", OUTROS);
+        list("VehicleStarts", VEHICLE_STARTS);
+        list("BeforeVehicle", BEFORE_VEHICLE);
+        for (setting, (chapter, door)) in
+            [("maul", MAUL_END), ("vader", VADER_END), ("anh", ANH_END)]
+        {
+            let line = format!(
+                "settings[\"{setting}\"] && vars.EndScene({chapter}, \"{}\")",
+                names(&[door])[0]
+            );
+            assert!(asl.contains(&line), "{line}");
+        }
+        assert!(asl.contains(&format!("+ 0x{SCENE_HEADER:X}")));
+        assert!(asl.contains(&format!("+ 0x{HEADER_MUSIC:X}")));
     }
 }

@@ -100,11 +100,24 @@ startup {
     };
     // The podrace lap door: its first two crossings split, the third rolls into the outro.
     vars.PodraceLapSplits = 2;
+
+    // A chapter's level ends when the game requests its status level (each chapter's
+    // last level above) or an outro level that only leads there.
+    vars.Outros = new HashSet<int> { 5, 12, 21, 30, 31, 42, 59, 60, 74, 82, 95, 96 };
+    vars.EndsChapter = (Func<int, bool>)(request => vars.Outros.Contains(request)
+        || chapters.Any(c => c[1] == request));
+    // Nocuts Noships' Story hook completes a vehicle chapter when its first level is
+    // requested (PodRace_Arrival1, Gunship_A, Dogfight_A), and the one after Escape or
+    // Jedi Battle along with that chapter.
+    vars.VehicleStarts = new HashSet<int> { 23, 76, 86 };
+    vars.BeforeVehicle = new HashSet<int> { 14, 72 };
 }
 
 init {
     vars.Taken = new HashSet<int>();
     vars.Laps = 0;
+    vars.Ended = -1;
+    vars.Pending = 0;
     vars.Mem1 = IntPtr.Zero;
     vars.NextScan = 0L;
     vars.HasSample = false;
@@ -121,40 +134,77 @@ update {
         vars.Mem1 = mem1;
     }
 
-    byte status, cutscene;
-    int gamestate, level, newgame;
+    // level: the loaded level (a level-table index; 124 is the title). gamestate: the
+    // level requested next (-1 for none), held through the fade out before it loads.
+    // freeplay: 0 in Story. hook: the instruction Nocuts Noships' status screen skip
+    // replaces with a branch. sceneplaying/scene: nonzero while a cutscene plays, then the
+    // scene that started last (never cleared).
+    int gamestate, level, newgame, freeplay, hook, sceneplaying, scene;
     string door;
     if (game.ReadValue<uint>(mem1 + 0x1C) != 0x3D9F33C2
-        || !game.ReadValue(mem1 + 0x2E1CB8, out status)
         || !game.ReadValue(mem1 + 0x4093B0, out gamestate)
         || !game.ReadValue(mem1 + 0x4093AC, out level)
         || !game.ReadValue(mem1 + 0x409118, out newgame)
-        || !game.ReadValue(mem1 + 0x1BB45D, out cutscene)
+        || !game.ReadValue(mem1 + 0x4091F8, out freeplay)
+        || !game.ReadValue(mem1 + 0xA170C, out hook)
+        || !game.ReadValue(mem1 + 0x40AFAC, out sceneplaying)
+        || !game.ReadValue(mem1 + 0x40AFB0, out scene)
         || !game.ReadString(mem1 + 0x1DC964, ReadStringType.ASCII, 16, out door)) {
         vars.Mem1 = IntPtr.Zero;
         vars.HasSample = false;
         return false;
     }
 
-    current.status = status;
-    current.gamestate = System.Net.IPAddress.NetworkToHostOrder(gamestate);
-    current.level = System.Net.IPAddress.NetworkToHostOrder(level);
-    current.newgame = System.Net.IPAddress.NetworkToHostOrder(newgame);
-    current.cutscene = cutscene;
+    Func<int, int> be = System.Net.IPAddress.NetworkToHostOrder;
+    current.gamestate = be(gamestate);
+    current.level = be(level);
+    current.newgame = be(newgame);
+    current.freeplay = be(freeplay);
+    // An unconditional branch (`b`, primary opcode 18) instead of the retail load.
+    current.statusskip = ((uint)be(hook) >> 26) == 18;
+    current.sceneplaying = be(sceneplaying);
+    current.scene = (uint)be(scene);
     current.door = door;
+    // The scene's header (+0x8) names its own music track at +0x4, -1 for none.
+    current.scenemusic = false;
+    uint sceneAt = current.scene, header;
+    short music;
+    if (sceneAt >= 0x80000000 && sceneAt < 0x81800000
+        && game.ReadValue(mem1 + (int)(sceneAt - 0x80000000 + 0x8), out header)) {
+        header = (uint)be((int)header);
+        if (header >= 0x80000000 && header < 0x81800000
+            && game.ReadValue(mem1 + (int)(header - 0x80000000 + 0x4), out music))
+            current.scenemusic = System.Net.IPAddress.NetworkToHostOrder(music) != -1;
+    }
 
     // The first sample after attaching or reopening a game has no previous frame.
     if (!vars.HasSample) {
         vars.HasSample = true;
         vars.Taken.Clear();
         vars.Laps = 0;
+        vars.Ended = -1;
+        vars.Pending = 0;
         return false;
     }
 
     if (vars.ChapterOf(current.level) != vars.ChapterOf(old.level)) {
         vars.Taken.Clear();
         vars.Laps = 0;
+        if (vars.Ended != vars.ChapterOf(current.level)) vars.Ended = -1;
     }
+    // Splits still queued when a run stops are dropped.
+    if (timer.CurrentPhase != TimerPhase.Running && timer.CurrentPhase != TimerPhase.Paused)
+        vars.Pending = 0;
+
+    // A cutscene started since the last update. Nocuts Noships ends a scene on its first
+    // frame, so the playing flag may never be seen set; the scene pointer still changes.
+    bool sceneStarted = (current.scene != old.scene && current.scene != 0)
+        || (old.sceneplaying == 0 && current.sceneplaying != 0);
+    // The end scene in a final boss room (its chapter and the door it is entered by): a
+    // new scene with its own music.
+    vars.EndScene = (Func<int, string, bool>)((chapter, endDoor) =>
+        vars.ChapterOf(current.level) == chapter && current.door == endDoor
+            && sceneStarted && current.scenemusic);
 }
 
 start {
@@ -162,7 +212,22 @@ start {
 }
 
 split {
-    if (old.status == 0 && current.status == 1 && current.door != "door_A" && current.door != "door_B" && !(current.door == "" && (old.door == "door_A" || old.door == "door_B"))) return true;
+    // Chapter ends: one split per chapter visit, when its outro or status level is first
+    // requested. Under Nocuts Noships in Story, the vehicle chapters it completes too.
+    if (current.gamestate != old.gamestate) {
+        int request = current.gamestate, ended = vars.ChapterOf(request);
+        bool skipping = current.statusskip && current.freeplay == 0;
+        if (skipping && vars.VehicleStarts.Contains(request)) {
+            vars.Pending++;
+        } else if (ended != -1 && vars.EndsChapter(request) && vars.Ended != ended) {
+            vars.Ended = ended;
+            vars.Pending += skipping && vars.BeforeVehicle.Contains(ended) ? 2 : 1;
+        }
+    }
+    if (vars.Pending > 0) {
+        vars.Pending--;
+        return true;
+    }
     if (settings["room"]) {
         if (vars.ChapterOf(current.level) == 23 && old.door != current.door && current.door == "door_B") {
             vars.Laps++;
@@ -183,9 +248,9 @@ split {
             }
         }
     }
-    if (settings["maul"] && current.door == "door_8" && current.cutscene == 1) return true;
-    if (settings["vader"] && current.door == "door_fight" && current.cutscene == 1) return true;
-    if (settings["anh"] && current.door == "door_from_room2" && current.cutscene == 1) return true;
+    if (settings["maul"] && vars.EndScene(44, "door_8")) return true;
+    if (settings["vader"] && vars.EndScene(111, "door_fight")) return true;
+    if (settings["anh"] && vars.EndScene(119, "door_from_room2")) return true;
     // Only the NG+ Ruin wrong warps (to the Episode I and II endings) clear door_to_archive straight to nothing.
     if (settings["ruinwarp"] && old.door == "door_to_archive" && current.door == "") return true;
 }
