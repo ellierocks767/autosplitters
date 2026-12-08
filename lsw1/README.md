@@ -22,7 +22,7 @@ Open the [GitHub releases page](https://github.com/ellierocks767/autosplitters/r
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| Start on New Game | on | Start the timer when New Game is chosen on the title menu (not on loading a save or returning to the hub) |
+| Start on New Game | on | Start the timer on the frame A is pressed on New Game on the title menu, as runners time it (not on loading a save or returning to the Diner). Works with Nocuts Noships, which clears the game's own new-game flag |
 | End on Darth Maul Outro (Any%) | on | Final split when the end scene starts in Maul's last room (entered by `door_8`) |
 | Split on every room (Any%) | off | Split on each room of the Any% route, once per level visit. Laid out for Any% only: other routes and categories, or going back a room, can split at the wrong time. Doors only count in their own level; rooms reached by several doors or wrong warps (Chancellor rooms 3–7, Ruin room 3, Maul room 4) and Vader's doorless rooms split when the room loads. Podrace splits on laps 2 and 3 |
 | End on Darth Vader Outro (All Minikits) | off | Final split when the end scene starts in Vader's fight room (entered by `door_fight`) |

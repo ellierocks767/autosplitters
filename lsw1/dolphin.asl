@@ -139,12 +139,12 @@ update {
     // freeplay: 0 in Story. hook: the instruction Nocuts Noships' status screen skip
     // replaces with a branch. sceneplaying/scene: nonzero while a cutscene plays, then the
     // scene that started last (never cleared).
-    int gamestate, level, newgame, freeplay, hook, sceneplaying, scene;
+    int gamestate, level, saveslot, freeplay, hook, sceneplaying, scene;
     string door;
     if (game.ReadValue<uint>(mem1 + 0x1C) != 0x3D9F33C2
         || !game.ReadValue(mem1 + 0x4093B0, out gamestate)
         || !game.ReadValue(mem1 + 0x4093AC, out level)
-        || !game.ReadValue(mem1 + 0x409118, out newgame)
+        || !game.ReadValue(mem1 + 0x408234, out saveslot)
         || !game.ReadValue(mem1 + 0x4091F8, out freeplay)
         || !game.ReadValue(mem1 + 0xA170C, out hook)
         || !game.ReadValue(mem1 + 0x40AFAC, out sceneplaying)
@@ -158,7 +158,7 @@ update {
     Func<int, int> be = System.Net.IPAddress.NetworkToHostOrder;
     current.gamestate = be(gamestate);
     current.level = be(level);
-    current.newgame = be(newgame);
+    current.saveslot = be(saveslot);
     current.freeplay = be(freeplay);
     // An unconditional branch (`b`, primary opcode 18) instead of the retail load.
     current.statusskip = ((uint)be(hook) >> 26) == 18;
@@ -187,6 +187,11 @@ update {
         return false;
     }
 
+    // The frame A is pressed on New Game: the title requests the Diner with no save slot.
+    // (Loading a save also requests it from the title, but keeps its slot. The game's own
+    // new-game flag at 0x409118 is cleared every frame by Nocuts Noships.)
+    current.newgame = current.level == 124 && old.gamestate != 123 && current.gamestate == 123 && current.saveslot == -1;
+
     if (vars.ChapterOf(current.level) != vars.ChapterOf(old.level)) {
         vars.Taken.Clear();
         vars.Laps = 0;
@@ -208,7 +213,7 @@ update {
 }
 
 start {
-    if (settings["newgame"] && old.newgame == 0 && current.newgame != 0) return true;
+    if (settings["newgame"] && current.newgame) return true;
 }
 
 split {
@@ -259,7 +264,7 @@ reset {
     // NG+ runs pass through the title screen; reset on the next New Game, and start then
     // runs in the same update. LiveSplit only runs reset while the timer is running or paused,
     // so a finished run needs a manual reset (the wasm also restarts it).
-    if (settings["ngplus"]) return old.newgame == 0 && current.newgame != 0;
+    if (settings["ngplus"]) return current.newgame;
     return current.gamestate == 124;
 }
 
