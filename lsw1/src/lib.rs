@@ -52,10 +52,15 @@ const STATUS_SKIP_HOOK: u32 = 0x800A170C;
 fn is_branch(instruction: u32) -> bool {
     instruction >> 26 == 18
 }
-/// Set to 1 only by choosing New Game on the title menu, on the same frame the hub
-/// is requested, and cleared once the new-game intro ends. Loading a save or
-/// returning to the hub from a level leave it at 0.
-const NEW_GAME: u32 = 0x80409118;
+/// The save slot in use (`lbl_80408234`), -1 for none. Choosing New Game on the title
+/// menu sets it to -1 on the frame A is pressed, in the same block that requests the
+/// Diner (`Menu_Unknown1_HandleSelection`, case 0). Loading a save requests the Diner from
+/// the title too, a few frames after A, but keeps the slot it loaded. (That block also
+/// sets the new-game intro flag, `lbl_80409118`, but Nocuts Noships clears it every frame
+/// to skip the intro.)
+const SAVE_SLOT: u32 = 0x80408234;
+/// The level-table index of the Diner.
+const DINER: i32 = 123;
 
 const MEM1_SIZE: u64 = 0x2000000;
 
@@ -271,7 +276,7 @@ const PODRACE_LAP_SPLITS: u8 = 2;
 struct Watched {
     gamestate: i32,
     level: i32,
-    new_game: u32,
+    save_slot: i32,
     door: ArrayCString<16>,
     free_play: u32,
     /// Nocuts Noships' status screen skip is installed.
@@ -317,7 +322,7 @@ impl Emu {
         Some(Watched {
             gamestate,
             level,
-            new_game: self.read(NEW_GAME)?,
+            save_slot: self.read(SAVE_SLOT)?,
             door: self.read_door()?,
             free_play: self.read(FREE_PLAY)?,
             status_skip: is_branch(self.read(STATUS_SKIP_HOOK)?),
@@ -366,8 +371,9 @@ fn scene_started(old: &Watched, cur: &Watched) -> bool {
     (cur.scene != old.scene && cur.scene != 0) || (old.scene_playing == 0 && cur.scene_playing != 0)
 }
 
+/// The frame A is pressed on New Game: the title requests the Diner with no save slot.
 fn new_game_chosen(old: &Watched, cur: &Watched) -> bool {
-    old.new_game == 0 && cur.new_game != 0
+    cur.level == TITLE && old.gamestate != DINER && cur.gamestate == DINER && cur.save_slot == -1
 }
 
 fn should_start(s: &Settings, old: &Watched, cur: &Watched) -> bool {
@@ -834,39 +840,50 @@ mod tests {
     #[test]
     fn starts_only_when_new_game_is_chosen() {
         let s = settings(false, false);
-        let state = |new_game, gamestate| Watched {
-            new_game,
+        let state = |level, gamestate, save_slot| Watched {
+            level,
             gamestate,
+            save_slot,
             ..Watched::default()
         };
+        let title = state(TITLE, -1, -1);
         assert!(
-            should_start(&s, &state(0, -1), &state(1, 123)),
+            should_start(&s, &title, &state(TITLE, DINER, -1)),
             "New Game on the title menu"
         );
         assert!(
-            !should_start(&s, &state(0, -1), &state(0, 123)),
-            "loading a save or quitting a level into the hub"
+            should_start(&s, &state(TITLE, -1, 2), &state(TITLE, DINER, -1)),
+            "New Game after quitting a loaded save"
         );
         assert!(
-            !should_start(&s, &state(1, 123), &state(1, -1)),
-            "the flag staying up during the intro"
+            !should_start(&s, &state(TITLE, -1, 0), &state(TITLE, DINER, 0)),
+            "loading a save"
+        );
+        assert!(
+            !should_start(&s, &state(TITLE, DINER, -1), &state(TITLE, DINER, -1)),
+            "the request held through the fade out"
+        );
+        assert!(
+            !should_start(&s, &state(3, -1, -1), &state(3, DINER, -1)),
+            "quitting a level into the Diner"
         );
         let mut off = settings(false, false);
         off.newgame = false;
         assert!(
-            !should_start(&off, &state(0, -1), &state(1, 123)),
+            !should_start(&off, &title, &state(TITLE, DINER, -1)),
             "setting off"
         );
     }
 
     #[test]
     fn ngplus_resets_on_new_game_not_the_title() {
-        let state = |new_game, gamestate| Watched {
-            new_game,
+        let state = |level, gamestate| Watched {
+            level,
             gamestate,
+            save_slot: -1,
             ..Watched::default()
         };
-        let (title, new_game) = (state(0, TITLE), state(1, 123));
+        let (title, new_game) = (state(TITLE, -1), state(TITLE, DINER));
         let any = settings(false, false);
         let mut ng = settings(false, false);
         ng.ngplus = true;
@@ -876,8 +893,8 @@ mod tests {
                 &any,
                 &mut Splits::default(),
                 TimerState::Running,
-                &state(0, -1),
-                &title
+                &state(3, -1),
+                &state(3, TITLE)
             ),
             Some(Action::Reset),
             "other categories reset on the title screen"
@@ -887,8 +904,8 @@ mod tests {
                 &ng,
                 &mut Splits::default(),
                 TimerState::Running,
-                &state(0, -1),
-                &title
+                &state(3, -1),
+                &state(3, TITLE)
             ),
             None,
             "NG+ keeps running through the title screen"
@@ -968,14 +985,16 @@ mod tests {
     fn start_matches_dolphin_asl() {
         let asl = include_str!("../dolphin.asl");
         assert!(asl.contains(&format!(
-            "game.ReadValue(mem1 + 0x{:X}, out newgame)",
-            NEW_GAME - 0x8000_0000
+            "game.ReadValue(mem1 + 0x{:X}, out saveslot)",
+            SAVE_SLOT - 0x8000_0000
+        )));
+        assert!(asl.contains(&format!(
+            "current.newgame = current.level == {TITLE} && old.gamestate != {DINER} \
+             && current.gamestate == {DINER} && current.saveslot == -1;"
         )));
         assert!(asl.contains("settings.Add(\"ngplus\", false,"));
-        assert!(asl.contains(
-            "if (settings[\"ngplus\"]) return old.newgame == 0 && current.newgame != 0;"
-        ));
-        assert!(asl.contains("old.newgame == 0 && current.newgame != 0) return true;"));
+        assert!(asl.contains("if (settings[\"ngplus\"]) return current.newgame;"));
+        assert!(asl.contains("if (settings[\"newgame\"] && current.newgame) return true;"));
         assert!(
             asl.contains(&format!("return current.gamestate == {TITLE};")),
             "reset"
