@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3](https://github.com/ellierocks767/autosplitters/compare/lsw1-v0.2.2...lsw1-v0.2.3) - 2026-12-08
+
+### Fixed
+
+- *(lsw1)* start on the frame A is pressed on New Game, with Nocuts ([#28](https://github.com/ellierocks767/autosplitters/pull/28))
+- *(lsw1)* split on level ends and end scenes, and support Nocuts Noships ([#27](https://github.com/ellierocks767/autosplitters/pull/27))
+- *(lsw1)* support Podrace in desktop LiveSplit ([#26](https://github.com/ellierocks767/autosplitters/pull/26))
+- *(lsw1)* attach to Podrace emulators ([#24](https://github.com/ellierocks767/autosplitters/pull/24))
+
+### Other
+
+- *(lsw1)* identify GameCube autosplitter release assets
+- *(lsw1)* pin Podrace splits across chapter visits
+
 ## [0.2.2](https://github.com/ellierocks767/autosplitters/compare/lsw1-v0.2.1...lsw1-v0.2.2) - 2026-11-25
 
 ### Added
