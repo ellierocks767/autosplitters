@@ -23,7 +23,9 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # A tag's cache is visible to that tag alone, so restore the one ci saves on main.
+          shared-key: wasm
+          save-if: false
       - name: Build
         run: |
           dir="${GITHUB_REF_NAME%-v*}"
